@@ -1,0 +1,353 @@
+{
+  "name": "n8n-hubspot-ai-icp-lookalike-account-discovery-pipeline",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "node_weekly_schedule_trigger",
+      "name": "Weekly Monday Discovery Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1280,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "icp-lookalike-discovery",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "node_manual_webhook_trigger",
+      "name": "Manual / On-Demand Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1280,
+        460
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "YOUR_WEBHOOK_HEADER_AUTH_CREDENTIAL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## 1. Trigger & Runtime Configuration\nRuns every Monday at 08:00 or on-demand via a header-authenticated webhook. **Normalize & Validate Config** enforces `SANDBOX_MODE=true` by default (a request can force sandbox on, never off), validates thresholds, and checks required API keys without passing them downstream.",
+        "height": 220,
+        "width": 340,
+        "color": 4
+      },
+      "id": "sticky_stage_1_config",
+      "name": "Sticky: Stage 1 - Trigger & Config",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1320,
+        -10
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawInput = $input.first()?.json || {};\nconst body = rawInput.body && typeof rawInput.body === 'object' ? rawInput.body : {};\n\nlet env = {};\ntry {\n  env = $env || {};\n} catch (_e) {\n  throw new Error('Environment variable access is blocked for Code nodes (N8N_BLOCK_ENV_ACCESS_IN_NODE). Set it to false on your n8n instance to run this workflow.');\n}\n\nfunction parseBool(val, fallback) {\n  if (typeof val === 'boolean') return val;\n  if (typeof val === 'string') {\n    const normalized = val.trim().toLowerCase();\n    if (['true', '1', 'yes', 'y'].includes(normalized)) return true;\n    if (['false', '0', 'no', 'n'].includes(normalized)) return false;\n  }\n  return fallback;\n}\n\nfunction parseNum(val, fallback, minVal, maxVal) {\n  if (val === undefined || val === null || val === '') return fallback;\n  const num = Number(val);\n  if (!Number.isFinite(num)) return fallback;\n  if (typeof minVal === 'number' && num < minVal) return minVal;\n  if (typeof maxVal === 'number' && num > maxVal) return maxVal;\n  return num;\n}\n\nconst pick = (bodyKey, envKey) => (body[bodyKey] !== undefined ? body[bodyKey] : env[envKey]);\n\n// SANDBOX_MODE defaults to true. A webhook request may force sandbox ON,\n// but only the SANDBOX_MODE environment variable can switch it OFF.\nconst sandboxMode = parseBool(env.SANDBOX_MODE, true) || parseBool(body.sandbox_mode, false);\n\nconst topLtvPercentile = parseNum(pick('top_ltv_percentile', 'TOP_LTV_PERCENTILE'), 0.20, 0.05, 0.50);\nconst minClosedWonDeals = parseNum(pick('min_closed_won_deals', 'MIN_CLOSED_WON_DEALS'), 3, 1, 500);\nconst maxSeedCompanies = parseNum(pick('max_seed_companies', 'MAX_SEED_COMPANIES'), 25, 1, 100);\nconst maxLookalikeCandidates = parseNum(pick('max_lookalike_candidates', 'MAX_LOOKALIKES'), 20, 1, 100);\nconst lookalikeScoreThreshold = parseNum(pick('lookalike_score_threshold', 'LOOKALIKE_SCORE_THRESHOLD'), 0.65, 0.1, 0.99);\nconst retryMaxAttempts = parseNum(pick('retry_max_attempts', 'RETRY_MAX_ATTEMPTS'), 3, 1, 8);\nconst retryBaseDelayMs = parseNum(pick('retry_base_delay_ms', 'RETRY_BASE_DELAY_MS'), 1500, 250, 15000);\n\nconst runIdRaw = String(body.run_id || `run_${new Date().toISOString().replace(/[:.]/g, '-')}`);\nconst runId = runIdRaw.replace(/[^\\w.-]/g, '').slice(0, 64) || `run_${Date.now()}`;\n\n// Secrets are validated here but intentionally NOT passed downstream,\n// so they never end up in execution data. Each node reads them from env.\nconst missingRequired = ['HUBSPOT_ACCESS_TOKEN', 'APOLLO_API_KEY', 'EXA_API_KEY'].filter((k) => !String(env[k] || '').trim());\nif (missingRequired.length > 0) {\n  throw new Error(`Configuration validation failed. Missing required environment variables: ${missingRequired.join(', ')}`);\n}\n\nreturn [\n  {\n    json: {\n      run_id: runId,\n      triggered_at: new Date().toISOString(),\n      sandbox_mode: sandboxMode,\n      top_ltv_percentile: topLtvPercentile,\n      min_closed_won_deals: minClosedWonDeals,\n      max_seed_companies: maxSeedCompanies,\n      max_lookalike_candidates: maxLookalikeCandidates,\n      lookalike_score_threshold: lookalikeScoreThreshold,\n      retry_max_attempts: retryMaxAttempts,\n      retry_base_delay_ms: retryBaseDelayMs\n    }\n  }\n];\n"
+      },
+      "id": "node_normalize_validate_config",
+      "name": "Normalize & Validate Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -980,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $input.first().json;\n\nlet env = {};\ntry {\n  env = $env || {};\n} catch (_e) {\n  throw new Error('Environment variable access is blocked for Code nodes (N8N_BLOCK_ENV_ACCESS_IN_NODE). Set it to false on your n8n instance to run this workflow.');\n}\n\nconst httpRequest = this.helpers && typeof this.helpers.httpRequest === 'function' ? this.helpers.httpRequest.bind(this.helpers) : null;\nconst sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction parseJsonSafe(raw) {\n  if (!raw) return {};\n  if (typeof raw === 'object') return raw;\n  try {\n    return JSON.parse(String(raw));\n  } catch (_e) {\n    return {};\n  }\n}\n\nasync function postJson(url, headers, payload, maxAttempts, baseDelayMs) {\n  let lastErr;\n  for (let attempt = 1; attempt <= maxAttempts; attempt++) {\n    try {\n      if (httpRequest) {\n        return parseJsonSafe(await httpRequest({ method: 'POST', url, headers, body: payload, json: true }));\n      }\n      if (typeof fetch === 'function') {\n        const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) });\n        if (!res.ok) {\n          const err = new Error(`HTTP ${res.status} from ${url}`);\n          err.statusCode = res.status;\n          throw err;\n        }\n        return parseJsonSafe(await res.text());\n      }\n      throw new Error('No HTTP client available in n8n Code node execution context.');\n    } catch (err) {\n      lastErr = err;\n      const status = Number(err?.statusCode || err?.httpCode || err?.response?.status || err?.response?.statusCode || 0);\n      if ((status === 429 || status >= 500 || status === 0) && attempt < maxAttempts) {\n        await sleep(baseDelayMs * Math.pow(2, attempt - 1));\n        continue;\n      }\n      throw err;\n    }\n  }\n  throw lastErr || new Error(`Request failed for ${url}`);\n}\n\nfunction normalizeDomain(raw) {\n  return String(raw || '')\n    .toLowerCase()\n    .replace(/^https?:\\/\\//, '')\n    .replace(/^www\\./, '')\n    .split('/')[0]\n    .split('?')[0]\n    .trim();\n}\n\nconst hsHeaders = {\n  Authorization: `Bearer ${String(env.HUBSPOT_ACCESS_TOKEN || '').trim()}`,\n  'Content-Type': 'application/json',\n  Accept: 'application/json'\n};\nconst hsPost = (url, payload) => postJson(url, hsHeaders, payload, cfg.retry_max_attempts, cfg.retry_base_delay_ms);\n\n// Closed-won detection: use explicit stage IDs if provided (custom pipelines),\n// otherwise HubSpot's calculated hs_is_closed_won flag, which works across all pipelines.\nconst stageIds = String(env.CLOSED_WON_STAGE_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);\nconst wonFilter = stageIds.length > 0\n  ? { propertyName: 'dealstage', operator: 'IN', values: stageIds }\n  : { propertyName: 'hs_is_closed_won', operator: 'EQ', value: 'true' };\n\nconst allDeals = [];\nlet after;\nlet pages = 0;\ndo {\n  const body = {\n    filterGroups: [{ filters: [wonFilter] }],\n    properties: ['dealname', 'amount', 'closedate', 'hs_object_id'],\n    limit: 100\n  };\n  if (after) body.after = after;\n\n  const page = await hsPost('https://api.hubapi.com/crm/v3/objects/deals/search', body);\n  const results = Array.isArray(page?.results) ? page.results : [];\n  allDeals.push(...results);\n  after = page?.paging?.next?.after || null;\n  pages += 1;\n  if (after) await sleep(260);\n} while (after && pages < 50);\n\nif (allDeals.length < cfg.min_closed_won_deals) {\n  return [{ json: { ...cfg, deals_fetched: allDeals.length, insufficient_deals: true, top_ltv_cohort: [] } }];\n}\n\nconst dealIds = allDeals.map((d) => String(d.id || d.properties?.hs_object_id || '')).filter(Boolean);\nconst dealAmountMap = new Map();\nfor (const deal of allDeals) {\n  const id = String(deal.id || deal.properties?.hs_object_id || '');\n  const amt = Number(deal.properties?.amount || 0);\n  if (id) dealAmountMap.set(id, Number.isFinite(amt) ? amt : 0);\n}\n\nconst companyIdsSet = new Set();\nconst dealToCompanyIds = new Map();\n\nfor (let i = 0; i < dealIds.length; i += 100) {\n  const batchIds = dealIds.slice(i, i + 100);\n  const assocResp = await hsPost('https://api.hubapi.com/crm/v4/associations/deals/companies/batch/read', {\n    inputs: batchIds.map((id) => ({ id }))\n  });\n  const assocResults = Array.isArray(assocResp?.results) ? assocResp.results : [];\n  for (const row of assocResults) {\n    const dId = String(row?.from?.id || '');\n    const targets = Array.isArray(row?.to) ? row.to : [];\n    const cIds = targets.map((t) => String(t?.toObjectId || t?.id || '')).filter(Boolean);\n    if (dId && cIds.length > 0) {\n      dealToCompanyIds.set(dId, cIds);\n      for (const cId of cIds) companyIdsSet.add(cId);\n    }\n  }\n}\n\nconst companyIds = Array.from(companyIdsSet);\nconst companyMap = new Map();\n\nfor (let i = 0; i < companyIds.length; i += 100) {\n  const batchCompIds = companyIds.slice(i, i + 100);\n  const compResp = await hsPost('https://api.hubapi.com/crm/v3/objects/companies/batch/read', {\n    properties: ['name', 'domain', 'industry', 'numberofemployees', 'annualrevenue', 'country', 'web_technologies'],\n    inputs: batchCompIds.map((id) => ({ id }))\n  });\n  const compResults = Array.isArray(compResp?.results) ? compResp.results : [];\n  for (const comp of compResults) {\n    const id = String(comp.id || comp.properties?.hs_object_id || '');\n    if (id) companyMap.set(id, comp.properties || {});\n  }\n}\n\nconst ltvByCompany = new Map();\nfor (const [dId, amt] of dealAmountMap.entries()) {\n  const cIds = dealToCompanyIds.get(dId) || [];\n  for (const cId of cIds) {\n    const prev = ltvByCompany.get(cId) || { total_ltv: 0, won_deal_count: 0 };\n    prev.total_ltv += amt;\n    prev.won_deal_count += 1;\n    ltvByCompany.set(cId, prev);\n  }\n}\n\nconst rankedCompanies = Array.from(ltvByCompany.entries())\n  .map(([companyId, metrics]) => {\n    const props = companyMap.get(companyId) || {};\n    return {\n      hubspot_company_id: companyId,\n      name: String(props.name || '').trim() || `Company-${companyId}`,\n      domain: normalizeDomain(props.domain),\n      // HubSpot industry is an enum like COMPUTER_SOFTWARE; normalise to plain words for Apollo/Exa matching\n      industry: String(props.industry || 'Unknown').replace(/_/g, ' ').toLowerCase().trim(),\n      employees: Number(props.numberofemployees || 0) || 0,\n      annual_revenue: Number(props.annualrevenue || 0) || 0,\n      country: String(props.country || 'Unknown').trim(),\n      web_technologies: String(props.web_technologies || ''),\n      total_ltv: Number(metrics.total_ltv.toFixed(2)),\n      won_deal_count: metrics.won_deal_count\n    };\n  })\n  .filter((c) => Boolean(c.domain))\n  .sort((a, b) => b.total_ltv - a.total_ltv);\n\nconst topCount = Math.max(1, Math.min(cfg.max_seed_companies, Math.ceil(rankedCompanies.length * cfg.top_ltv_percentile)));\nconst topLtvCohort = rankedCompanies.slice(0, topCount);\n\nreturn [\n  {\n    json: {\n      ...cfg,\n      deals_fetched: allDeals.length,\n      insufficient_deals: rankedCompanies.length === 0,\n      total_won_companies: rankedCompanies.length,\n      top_cohort_count: topLtvCohort.length,\n      top_ltv_cohort: topLtvCohort\n    }\n  }\n];\n"
+      },
+      "id": "node_fetch_hubspot_ltv_cohort",
+      "name": "Fetch HubSpot Closed-Won LTV Cohort",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2. HubSpot LTV Cohort & Trait Extraction\nQueries Closed-Won deals (`hs_is_closed_won`, or `CLOSED_WON_STAGE_IDS` if set), reads deal-to-company associations in batches of 100, aggregates LTV per account, selects the top LTV percentile cohort, and derives industries, geography, size and tech stack from the cohort's own HubSpot data.",
+        "height": 220,
+        "width": 350,
+        "color": 5
+      },
+      "id": "sticky_stage_2_hubspot",
+      "name": "Sticky: Stage 2 - HubSpot LTV Cohort",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -760,
+        -10
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\n\nif (data.insufficient_deals || !Array.isArray(data.top_ltv_cohort) || data.top_ltv_cohort.length === 0) {\n  return [\n    {\n      json: {\n        ...data,\n        has_valid_cohort: false,\n        icp_profile: { top_industries: [], median_employees: 0, median_annual_revenue: 0, top_countries: [], inferred_tech_stack: [] }\n      }\n    }\n  ];\n}\n\nfunction median(values) {\n  const nums = values.filter((v) => typeof v === 'number' && Number.isFinite(v) && v > 0).sort((a, b) => a - b);\n  if (nums.length === 0) return 0;\n  const mid = Math.floor(nums.length / 2);\n  return nums.length % 2 !== 0 ? nums[mid] : Number(((nums[mid - 1] + nums[mid]) / 2).toFixed(2));\n}\n\nfunction topFrequency(items, limit = 3) {\n  const counts = new Map();\n  for (const raw of items) {\n    const key = String(raw || '').trim();\n    if (!key || key.toLowerCase() === 'unknown') continue;\n    counts.set(key, (counts.get(key) || 0) + 1);\n  }\n  return Array.from(counts.entries())\n    .sort((a, b) => b[1] - a[1])\n    .slice(0, limit)\n    .map(([value, count]) => ({ value, count }));\n}\n\nconst cohort = data.top_ltv_cohort;\nconst topIndustries = topFrequency(cohort.map((c) => c.industry), 3);\nconst topCountries = topFrequency(cohort.map((c) => c.country), 3);\nconst medianEmployees = median(cohort.map((c) => c.employees));\nconst medianRevenue = median(cohort.map((c) => c.annual_revenue));\n\n// Tech stack is derived from the cohort's own HubSpot web_technologies data (semicolon-separated).\n// If that property is empty for the cohort, the stack stays empty rather than being invented.\nconst techTokens = [];\nfor (const comp of cohort) {\n  const seen = new Set(\n    String(comp.web_technologies || '')\n      .split(';')\n      .map((t) => t.trim())\n      .filter(Boolean)\n  );\n  techTokens.push(...seen);\n}\nconst inferredTechStack = topFrequency(techTokens, 6).map((t) => t.value);\n\n// Strip the bulky raw field before passing on\nconst slimCohort = cohort.map(({ web_technologies, ...rest }) => rest);\n\nreturn [\n  {\n    json: {\n      ...data,\n      top_ltv_cohort: slimCohort,\n      has_valid_cohort: true,\n      icp_profile: {\n        top_industries: topIndustries,\n        median_employees: medianEmployees,\n        median_annual_revenue: medianRevenue,\n        top_countries: topCountries,\n        inferred_tech_stack: inferredTechStack\n      }\n    }\n  }\n];\n"
+      },
+      "id": "node_extract_icp_traits",
+      "name": "Extract ICP Firmographic & Tech Traits",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -440,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond_has_valid_cohort",
+              "leftValue": "={{ $json.has_valid_cohort }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node_if_cohort_valid",
+      "name": "Has Valid LTV Cohort?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -180,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\n\nlet env = {};\ntry {\n  env = $env || {};\n} catch (_e) {\n  throw new Error('Environment variable access is blocked for Code nodes (N8N_BLOCK_ENV_ACCESS_IN_NODE). Set it to false on your n8n instance to run this workflow.');\n}\n\nconst httpRequest = this.helpers && typeof this.helpers.httpRequest === 'function' ? this.helpers.httpRequest.bind(this.helpers) : null;\nconst sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction parseJsonSafe(raw) {\n  if (!raw) return {};\n  if (typeof raw === 'object') return raw;\n  try {\n    return JSON.parse(String(raw));\n  } catch (_e) {\n    return {};\n  }\n}\n\nasync function postJson(url, headers, payload, maxAttempts, baseDelayMs) {\n  let lastErr;\n  for (let attempt = 1; attempt <= maxAttempts; attempt++) {\n    try {\n      if (httpRequest) {\n        return parseJsonSafe(await httpRequest({ method: 'POST', url, headers, body: payload, json: true }));\n      }\n      if (typeof fetch === 'function') {\n        const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) });\n        if (!res.ok) {\n          const err = new Error(`HTTP ${res.status} from ${url}`);\n          err.statusCode = res.status;\n          throw err;\n        }\n        return parseJsonSafe(await res.text());\n      }\n      throw new Error('No HTTP client available in n8n Code node execution context.');\n    } catch (err) {\n      lastErr = err;\n      const status = Number(err?.statusCode || err?.httpCode || err?.response?.status || err?.response?.statusCode || 0);\n      if ((status === 429 || status >= 500 || status === 0) && attempt < maxAttempts) {\n        await sleep(baseDelayMs * Math.pow(2, attempt - 1));\n        continue;\n      }\n      throw err;\n    }\n  }\n  throw lastErr || new Error(`Request failed for ${url}`);\n}\n\nfunction normalizeDomain(raw) {\n  return String(raw || '')\n    .toLowerCase()\n    .replace(/^https?:\\/\\//, '')\n    .replace(/^www\\./, '')\n    .split('/')[0]\n    .split('?')[0]\n    .trim();\n}\n\nconst icp = data.icp_profile || {};\nconst seedDomains = new Set((data.top_ltv_cohort || []).map((c) => String(c.domain || '').toLowerCase()));\n\nconst industryNames = (icp.top_industries || []).map((i) => String(i.value).toLowerCase());\nconst targetLocations = (icp.top_countries || []).map((c) => c.value);\nconst techStack = Array.isArray(icp.inferred_tech_stack) ? icp.inferred_tech_stack : [];\nconst medianEmp = icp.median_employees || 100;\nconst empMin = Math.max(10, Math.round(medianEmp * 0.5));\nconst empMax = Math.max(empMin + 25, Math.round(medianEmp * 2));\n\nconst NOISE_DOMAINS = [\n  'linkedin.com', 'crunchbase.com', 'g2.com', 'capterra.com', 'wikipedia.org', 'facebook.com', 'twitter.com', 'x.com',\n  'youtube.com', 'medium.com', 'github.com', 'glassdoor.com', 'indeed.com', 'zoominfo.com', 'techcrunch.com',\n  'forbes.com', 'bloomberg.com', 'reddit.com', 'pitchbook.com', 'apollo.io', 'builtin.com', 'tracxn.com', 'owler.com'\n];\nconst isNoiseDomain = (dom) => NOISE_DOMAINS.some((n) => dom === n || dom.endsWith(`.${n}`));\n\nconst sourceErrors = [];\nlet apolloOrganizations = [];\nlet exaResults = [];\n\ntry {\n  const resp = await postJson(\n    'https://api.apollo.io/api/v1/mixed_companies/search',\n    { 'x-api-key': String(env.APOLLO_API_KEY || '').trim(), 'Content-Type': 'application/json', Accept: 'application/json' },\n    {\n      q_organization_keyword_tags: industryNames.length > 0 ? industryNames : ['B2B Software'],\n      organization_locations: targetLocations.length > 0 ? targetLocations : ['United States'],\n      organization_num_employees_ranges: [`${empMin},${empMax}`],\n      page: 1,\n      per_page: Math.min(50, data.max_lookalike_candidates * 2)\n    },\n    data.retry_max_attempts,\n    data.retry_base_delay_ms\n  );\n  apolloOrganizations = Array.isArray(resp?.organizations) ? resp.organizations : [];\n} catch (apolloErr) {\n  sourceErrors.push(`apollo: ${apolloErr?.message || 'Unknown error'}`);\n}\n\nconst techPhrase = techStack.length > 0 ? ` using ${techStack.slice(0, 3).join(', ')}` : '';\nconst exaQuery = `B2B companies in ${industryNames[0] || 'software'}${techPhrase} with roughly ${medianEmp} employees`;\ntry {\n  const resp = await postJson(\n    'https://api.exa.ai/search',\n    { 'x-api-key': String(env.EXA_API_KEY || '').trim(), 'Content-Type': 'application/json', Accept: 'application/json' },\n    {\n      query: exaQuery,\n      numResults: Math.min(25, data.max_lookalike_candidates),\n      type: 'neural',\n      category: 'company',\n      contents: { text: { maxCharacters: 400 } }\n    },\n    data.retry_max_attempts,\n    data.retry_base_delay_ms\n  );\n  exaResults = Array.isArray(resp?.results) ? resp.results : [];\n} catch (exaErr) {\n  sourceErrors.push(`exa: ${exaErr?.message || 'Unknown error'}`);\n}\n\n// One failing source degrades the run; both failing is a hard error.\nif (sourceErrors.length === 2) {\n  throw new Error(`Both lookalike sources failed: ${sourceErrors.join(' | ')}`);\n}\n\nconst candidateMap = new Map();\n\nfor (const org of apolloOrganizations) {\n  const dom = normalizeDomain(org.primary_domain || org.website_url || '');\n  if (!dom || seedDomains.has(dom) || isNoiseDomain(dom)) continue;\n  const emp = Number(org.estimated_num_employees || 0) || 0;\n  const ind = String(org.industry || '').toLowerCase().trim();\n  const country = String(org.country || '').trim();\n\n  // Unknown industry gets a neutral score instead of a free match\n  const industryFit = !ind ? 0.20 : (industryNames.includes(ind) ? 0.35 : 0.15);\n  const empFit = emp > 0 && emp >= empMin && emp <= empMax ? 0.30 : 0.15;\n  const geoFit = country && targetLocations.some((l) => String(l).toLowerCase() === country.toLowerCase()) ? 0.20 : 0.10;\n  const sourceBonus = 0.10;\n  const score = Number(Math.min(0.99, industryFit + empFit + geoFit + sourceBonus).toFixed(2));\n\n  candidateMap.set(dom, {\n    domain: dom,\n    name: String(org.name || dom).trim(),\n    industry: ind || 'unknown',\n    employees: emp,\n    country: country || 'Unknown',\n    sources: ['apollo'],\n    signals: [`apollo_employees_${emp || 'na'}`, `industry_${(ind || 'unknown').replace(/\\s+/g, '_')}`],\n    lookalike_score: score\n  });\n}\n\n// With no tech data, Exa candidates start higher so the semantic match alone can qualify.\nconst exaBase = techStack.length > 0 ? 0.55 : 0.66;\nfor (const res of exaResults) {\n  const dom = normalizeDomain(res.url || '');\n  if (!dom || seedDomains.has(dom) || isNoiseDomain(dom)) continue;\n  const snippet = String(res.text || '').toLowerCase();\n  const matchedTech = techStack.filter((t) => snippet.includes(String(t).toLowerCase()));\n  const semanticScore = Number(Math.min(0.95, exaBase + matchedTech.length * 0.08).toFixed(2));\n  const techSignals = matchedTech.map((t) => `exa_tech_${String(t).toLowerCase().replace(/\\s+/g, '_')}`);\n\n  if (candidateMap.has(dom)) {\n    const existing = candidateMap.get(dom);\n    if (!existing.sources.includes('exa')) existing.sources.push('exa');\n    existing.signals.push(...techSignals);\n    existing.lookalike_score = Number(Math.min(0.99, Math.max(existing.lookalike_score, semanticScore) + 0.05).toFixed(2));\n  } else {\n    candidateMap.set(dom, {\n      domain: dom,\n      name: String(res.title || dom).split(/[-|\\u2013\\u2014:]/)[0].trim() || dom,\n      industry: industryNames[0] || 'unknown',\n      employees: 0,\n      country: 'Unknown',\n      sources: ['exa'],\n      signals: techSignals,\n      lookalike_score: semanticScore\n    });\n  }\n}\n\nconst scoredCandidates = Array.from(candidateMap.values())\n  .filter((c) => c.lookalike_score >= data.lookalike_score_threshold)\n  .sort((a, b) => b.lookalike_score - a.lookalike_score)\n  .slice(0, data.max_lookalike_candidates);\n\nreturn [\n  {\n    json: {\n      ...data,\n      apollo_raw_count: apolloOrganizations.length,\n      exa_raw_count: exaResults.length,\n      source_errors: sourceErrors,\n      qualified_lookalikes_count: scoredCandidates.length,\n      lookalike_candidates: scoredCandidates\n    }\n  }\n];\n"
+      },
+      "id": "node_query_apollo_exa_score",
+      "name": "Query Apollo & Exa and Score Lookalikes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        100,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. External Lookalike Discovery\nQueries Apollo organization search and Exa company search using the extracted ICP traits, drops seed accounts and aggregator/noise domains, scores candidates and filters by threshold. If one source fails the run continues on the other.",
+        "height": 220,
+        "width": 360,
+        "color": 6
+      },
+      "id": "sticky_stage_3_discovery",
+      "name": "Sticky: Stage 3 - Apollo & Exa Discovery",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        60,
+        -10
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\n\nlet env = {};\ntry {\n  env = $env || {};\n} catch (_e) {\n  throw new Error('Environment variable access is blocked for Code nodes (N8N_BLOCK_ENV_ACCESS_IN_NODE). Set it to false on your n8n instance to run this workflow.');\n}\n\nconst httpRequest = this.helpers && typeof this.helpers.httpRequest === 'function' ? this.helpers.httpRequest.bind(this.helpers) : null;\nconst sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction parseJsonSafe(raw) {\n  if (!raw) return {};\n  if (typeof raw === 'object') return raw;\n  try {\n    return JSON.parse(String(raw));\n  } catch (_e) {\n    return {};\n  }\n}\n\nasync function postJson(url, headers, payload, maxAttempts, baseDelayMs) {\n  let lastErr;\n  for (let attempt = 1; attempt <= maxAttempts; attempt++) {\n    try {\n      if (httpRequest) {\n        return parseJsonSafe(await httpRequest({ method: 'POST', url, headers, body: payload, json: true }));\n      }\n      if (typeof fetch === 'function') {\n        const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) });\n        if (!res.ok) {\n          const err = new Error(`HTTP ${res.status} from ${url}`);\n          err.statusCode = res.status;\n          throw err;\n        }\n        return parseJsonSafe(await res.text());\n      }\n      throw new Error('No HTTP client available in n8n Code node execution context.');\n    } catch (err) {\n      lastErr = err;\n      const status = Number(err?.statusCode || err?.httpCode || err?.response?.status || err?.response?.statusCode || 0);\n      if ((status === 429 || status >= 500 || status === 0) && attempt < maxAttempts) {\n        await sleep(baseDelayMs * Math.pow(2, attempt - 1));\n        continue;\n      }\n      throw err;\n    }\n  }\n  throw lastErr || new Error(`Request failed for ${url}`);\n}\n\nfunction normalizeDomain(raw) {\n  return String(raw || '')\n    .toLowerCase()\n    .replace(/^https?:\\/\\//, '')\n    .replace(/^www\\./, '')\n    .split('/')[0]\n    .split('?')[0]\n    .trim();\n}\n\nconst candidates = Array.isArray(data.lookalike_candidates) ? data.lookalike_candidates : [];\nconst hsHeaders = {\n  Authorization: `Bearer ${String(env.HUBSPOT_ACCESS_TOKEN || '').trim()}`,\n  'Content-Type': 'application/json',\n  Accept: 'application/json'\n};\nconst hsPost = (url, payload) => postJson(url, hsHeaders, payload, data.retry_max_attempts, data.retry_base_delay_ms);\n\nconst createdCompanies = [];\nconst skippedExisting = [];\nconst sandboxPlanned = [];\nconst failed = [];\n\nfor (const cand of candidates) {\n  try {\n    // Read-only domain lookup runs in BOTH modes, so sandbox results show real duplicates.\n    const searchResp = await hsPost('https://api.hubapi.com/crm/v3/objects/companies/search', {\n      filterGroups: [{ filters: [{ propertyName: 'domain', operator: 'EQ', value: cand.domain }] }],\n      properties: ['name', 'domain'],\n      limit: 1\n    });\n    await sleep(260); // stay under HubSpot's search rate limit\n\n    const existingMatches = Array.isArray(searchResp?.results) ? searchResp.results : [];\n    if (existingMatches.length > 0) {\n      skippedExisting.push({\n        domain: cand.domain,\n        existing_hubspot_company_id: String(existingMatches[0].id),\n        lookalike_score: cand.lookalike_score\n      });\n      continue;\n    }\n\n    // HubSpot's industry property is an enumeration, so free-text Apollo/Exa values are not written.\n    const properties = {\n      name: cand.name,\n      domain: cand.domain,\n      icp_lookalike_flag: 'true',\n      icp_lookalike_score: String(cand.lookalike_score)\n    };\n    if (cand.employees > 0) properties.numberofemployees = cand.employees;\n    if (cand.country && cand.country !== 'Unknown') properties.country = cand.country;\n\n    if (data.sandbox_mode) {\n      sandboxPlanned.push({\n        domain: cand.domain,\n        name: cand.name,\n        lookalike_score: cand.lookalike_score,\n        action: 'WOULD_CREATE_HUBSPOT_COMPANY',\n        properties\n      });\n      continue;\n    }\n\n    const createResp = await hsPost('https://api.hubapi.com/crm/v3/objects/companies', { properties });\n    createdCompanies.push({\n      domain: cand.domain,\n      name: cand.name,\n      hubspot_company_id: String(createResp?.id || ''),\n      lookalike_score: cand.lookalike_score\n    });\n  } catch (err) {\n    failed.push({ domain: cand.domain, error: String(err?.message || 'Unknown error').slice(0, 300) });\n  }\n}\n\nconst summary = {\n  run_id: data.run_id,\n  timestamp: new Date().toISOString(),\n  sandbox_mode: data.sandbox_mode,\n  status: failed.length > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',\n  deals_analyzed: data.deals_fetched,\n  top_ltv_cohort_size: data.top_cohort_count,\n  icp_profile: data.icp_profile,\n  apollo_candidates_found: data.apollo_raw_count,\n  exa_candidates_found: data.exa_raw_count,\n  source_errors: data.source_errors || [],\n  qualified_lookalikes_count: candidates.length,\n  created_count: createdCompanies.length,\n  skipped_existing_count: skippedExisting.length,\n  sandbox_planned_count: sandboxPlanned.length,\n  failed_count: failed.length,\n  created_companies: createdCompanies,\n  skipped_existing: skippedExisting,\n  sandbox_planned: sandboxPlanned,\n  failed: failed.slice(0, 10)\n};\n\nreturn [{ json: summary }];\n"
+      },
+      "id": "node_idempotent_hubspot_upsert",
+      "name": "Idempotent HubSpot Company Upsert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 4. Safe Gate, Upsert & Observability\nA read-only HubSpot domain lookup runs in every mode so duplicates are always caught. With `SANDBOX_MODE=true` nothing is created and no Slack message is posted; the digest is returned in the response. In live mode, companies are created per candidate and failures are collected instead of aborting the run.",
+        "height": 220,
+        "width": 360,
+        "color": 3
+      },
+      "id": "sticky_stage_4_upsert_notify",
+      "name": "Sticky: Stage 4 - Upsert & Digest",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        380,
+        -10
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $input.first().json;\nreturn [\n  {\n    json: {\n      run_id: prev.run_id,\n      timestamp: new Date().toISOString(),\n      sandbox_mode: prev.sandbox_mode,\n      status: 'SKIPPED_INSUFFICIENT_COHORT',\n      deals_analyzed: prev.deals_fetched || 0,\n      min_closed_won_deals_required: prev.min_closed_won_deals || 3,\n      top_ltv_cohort_size: 0,\n      qualified_lookalikes_count: 0,\n      created_count: 0,\n      skipped_existing_count: 0,\n      sandbox_planned_count: 0,\n      failed_count: 0,\n      message: 'Skipped discovery because there were not enough Closed-Won deals with an associated company domain (see MIN_CLOSED_WON_DEALS).'\n    }\n  }\n];\n"
+      },
+      "id": "node_insufficient_cohort_summary",
+      "name": "Build Insufficient Cohort Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        100,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const summary = $input.first().json;\n\nlet env = {};\ntry {\n  env = $env || {};\n} catch (_e) {\n  throw new Error('Environment variable access is blocked for Code nodes (N8N_BLOCK_ENV_ACCESS_IN_NODE). Set it to false on your n8n instance to run this workflow.');\n}\n\nconst httpRequest = this.helpers && typeof this.helpers.httpRequest === 'function' ? this.helpers.httpRequest.bind(this.helpers) : null;\nconst sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction parseJsonSafe(raw) {\n  if (!raw) return {};\n  if (typeof raw === 'object') return raw;\n  try {\n    return JSON.parse(String(raw));\n  } catch (_e) {\n    return {};\n  }\n}\n\nasync function postJson(url, headers, payload, maxAttempts, baseDelayMs) {\n  let lastErr;\n  for (let attempt = 1; attempt <= maxAttempts; attempt++) {\n    try {\n      if (httpRequest) {\n        return parseJsonSafe(await httpRequest({ method: 'POST', url, headers, body: payload, json: true }));\n      }\n      if (typeof fetch === 'function') {\n        const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) });\n        if (!res.ok) {\n          const err = new Error(`HTTP ${res.status} from ${url}`);\n          err.statusCode = res.status;\n          throw err;\n        }\n        return parseJsonSafe(await res.text());\n      }\n      throw new Error('No HTTP client available in n8n Code node execution context.');\n    } catch (err) {\n      lastErr = err;\n      const status = Number(err?.statusCode || err?.httpCode || err?.response?.status || err?.response?.statusCode || 0);\n      if ((status === 429 || status >= 500 || status === 0) && attempt < maxAttempts) {\n        await sleep(baseDelayMs * Math.pow(2, attempt - 1));\n        continue;\n      }\n      throw err;\n    }\n  }\n  throw lastErr || new Error(`Request failed for ${url}`);\n}\n\nfunction normalizeDomain(raw) {\n  return String(raw || '')\n    .toLowerCase()\n    .replace(/^https?:\\/\\//, '')\n    .replace(/^www\\./, '')\n    .split('/')[0]\n    .split('?')[0]\n    .trim();\n}\n\nconst webhookUrl = String(env.SLACK_WEBHOOK_URL || '').trim();\n\nconst topIndustriesText = Array.isArray(summary.icp_profile?.top_industries) && summary.icp_profile.top_industries.length > 0\n  ? summary.icp_profile.top_industries.map((i) => `${i.value} (${i.count})`).join(', ')\n  : 'None';\n\nconst lines = [\n  `*ICP Lookalike Discovery Run* (\\`${summary.run_id}\\`) - *${summary.status}*`,\n  `\\u2022 Mode: ${summary.sandbox_mode ? 'SANDBOX (no CRM writes)' : 'LIVE_WRITE'}`,\n  `\\u2022 Closed-Won Deals Analyzed: ${summary.deals_analyzed || 0} | Top LTV Cohort: ${summary.top_ltv_cohort_size || 0}`,\n  `\\u2022 Top ICP Industries: ${topIndustriesText}`,\n  `\\u2022 Qualified Lookalikes: ${summary.qualified_lookalikes_count || 0} | Created: ${summary.created_count || 0} | Skipped Existing: ${summary.skipped_existing_count || 0} | Planned (Sandbox): ${summary.sandbox_planned_count || 0} | Failed: ${summary.failed_count || 0}`\n];\nif (Array.isArray(summary.source_errors) && summary.source_errors.length > 0) {\n  lines.push(`\\u2022 Source errors: ${summary.source_errors.join(' | ').slice(0, 300)}`);\n}\nconst digestText = lines.join('\\n');\n\nlet slackNotified = false;\nlet slackSkippedReason = null;\nlet slackError = null;\n\nif (summary.sandbox_mode) {\n  slackSkippedReason = 'SANDBOX_MODE is on: Slack post suppressed';\n} else if (!webhookUrl) {\n  slackSkippedReason = 'SLACK_WEBHOOK_URL not set';\n} else {\n  try {\n    await postJson(webhookUrl, { 'Content-Type': 'application/json' }, { text: digestText }, 3, 1000);\n    slackNotified = true;\n  } catch (err) {\n    slackError = String(err?.message || 'Unknown error').slice(0, 300);\n  }\n}\n\nreturn [\n  {\n    json: {\n      ...summary,\n      slack_notified: slackNotified,\n      slack_skipped_reason: slackSkippedReason,\n      slack_error: slackError,\n      digest_text: digestText\n    }\n  }\n];\n"
+      },
+      "id": "node_send_slack_digest",
+      "name": "Send Slack Discovery Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        740,
+        340
+      ]
+    }
+  ],
+  "connections": {
+    "Weekly Monday Discovery Schedule": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Validate Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual / On-Demand Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Validate Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Validate Config": {
+      "main": [
+        [
+          {
+            "node": "Fetch HubSpot Closed-Won LTV Cohort",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch HubSpot Closed-Won LTV Cohort": {
+      "main": [
+        [
+          {
+            "node": "Extract ICP Firmographic & Tech Traits",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract ICP Firmographic & Tech Traits": {
+      "main": [
+        [
+          {
+            "node": "Has Valid LTV Cohort?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Valid LTV Cohort?": {
+      "main": [
+        [
+          {
+            "node": "Query Apollo & Exa and Score Lookalikes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Insufficient Cohort Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Apollo & Exa and Score Lookalikes": {
+      "main": [
+        [
+          {
+            "node": "Idempotent HubSpot Company Upsert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Idempotent HubSpot Company Upsert": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Discovery Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Insufficient Cohort Summary": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Discovery Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
