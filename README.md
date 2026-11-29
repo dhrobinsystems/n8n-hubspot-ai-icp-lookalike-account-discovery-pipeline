@@ -31,6 +31,8 @@ Static Ideal Customer Profile (ICP) documents and manual account lists drift awa
 
 ## Workflow Architecture & Node Reference
 
+![Workflow Overview](assets/workflow-overview.png)
+
 ### ASCII Flow Diagram
 
 ```text
